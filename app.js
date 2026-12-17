@@ -64,12 +64,12 @@ let activeTab = 'vec';
 function showTab(id) {
   activeTab = id;
   $$('.tabs button').forEach(b => b.setAttribute('aria-selected', b.dataset.tab === id));
-  ['vec', 'clean', 'icons'].forEach(t => $('#tab-' + t).hidden = t !== id);
+  ['vec', 'clean', 'recolor', 'icons'].forEach(t => $('#tab-' + t).hidden = t !== id);
 }
 $$('.tabs button').forEach(b => b.onclick = () => showTab(b.dataset.tab));
 
 // range outputs
-const outFmt = { smooth: v => (v / 10).toFixed(1), simplify: v => (v / 10).toFixed(1), pad: v => v + '%', iPad: v => v + '%', iRadius: v => v + '%' };
+const outFmt = { smooth: v => (v / 10).toFixed(1), simplify: v => (v / 10).toFixed(1), pad: v => v + '%', iPad: v => v + '%', iRadius: v => v + '%', rcHue: v => v + '°', rcSat: v => v + '%', olWidth: v => (v / 10).toFixed(1) + '%' };
 $$('input[type=range]').forEach(r => {
   const o = $(`output[for=${r.id}]`);
   const upd = () => o && (o.textContent = (outFmt[r.id] || (v => v))(+r.value));
@@ -405,12 +405,12 @@ function assemble() {
     const fill = V.overrides[L.key] || hex(...L.rgb);
     body += `<path fill="${fill}"${L.transform ? ` transform="${L.transform}"` : ''} d="${L.d}"/>`;
   }
-  V.svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${r(x)} ${r(y)} ${r(w)} ${r(h)}" width="${Math.round(w)}" height="${Math.round(h)}">${body}</svg>`;
+  V.svg = `<svg xmlns="http://www.w3.org/2000/svg" data-vk-stacked="1" viewBox="${r(x)} ${r(y)} ${r(w)} ${r(h)}" width="${Math.round(w)}" height="${Math.round(h)}">${body}</svg>`;
   const wrap = $('#outWrap'); wrap.innerHTML = '';
   if (!V.layers.length && !V.bg) { wrap.innerHTML = '<div class="empty">Nothing left to trace — try a lower tolerance or restore a colour</div>'; }
   else { const im = new Image(); im.alt = 'Vectorized result'; im.src = svgDataUrl(V.svg); wrap.appendChild(im); }
   $('#vecStats').textContent = `${V.layers.length} layer${V.layers.length === 1 ? '' : 's'} · ${fmtBytes(byteLen(V.svg))}`;
-  ['dlSvg', 'copySvg', 'dlPng', 'toIcons', 'toClean'].forEach(id => $('#' + id).disabled = !V.layers.length);
+  ['dlSvg', 'copySvg', 'dlPng', 'toIcons', 'toClean', 'toRecolor'].forEach(id => $('#' + id).disabled = !V.layers.length);
 }
 
 function renderPalette() {
@@ -458,6 +458,7 @@ $('#dlSvg').onclick = () => download(V.svg, V.src.name + '.svg');
 $('#copySvg').onclick = () => copyText(V.svg);
 $('#dlPng').onclick = async () => { const c = await svgToCanvas(V.svg, +$('#pngSize').value); download(await canvasBlob(c), `${V.src.name}-${c.width}.png`, 'image/png'); };
 $('#toIcons').onclick = () => { showTab('icons'); setIconSource({ svg: V.svg, name: V.src.name }); };
+$('#toRecolor').onclick = () => { showTab('recolor'); setRecolorSource(V.svg, V.src.name); };
 $('#toClean').onclick = () => { showTab('clean'); loadCleanText(V.svg); };
 
 /* ======================================================
@@ -552,9 +553,10 @@ async function runClean() {
     cleanResult = ''; cOut.value = ''; setStatus(cStatus, e.message || 'Could not process SVG'); toggleClean(false);
   }
 }
-function toggleClean(on) { ['cDl', 'cCopy', 'cToIcons'].forEach(id => $('#' + id).disabled = !on); }
+function toggleClean(on) { ['cDl', 'cCopy', 'cToIcons', 'cToRecolor'].forEach(id => $('#' + id).disabled = !on); }
 $('#cDl').onclick = () => download(cleanResult, 'clean.svg');
 $('#cCopy').onclick = () => copyText(cleanResult);
+$('#cToRecolor').onclick = () => { showTab('recolor'); setRecolorSource(cleanResult, 'clean'); };
 $('#cToIcons').onclick = () => { showTab('icons'); setIconSource({ svg: cleanResult, name: 'icon' }); };
 
 /* ======================================================
@@ -670,9 +672,267 @@ window.addEventListener('paste', async e => {
     else { showTab('vec'); loadVecFile(f); }
   } else if (/^\s*(<\?xml[^>]*>\s*)?<svg[\s>]/i.test(txt)) {
     if (activeTab === 'icons') setIconSource({ svg: txt, name: 'pasted' });
+    else if (activeTab === 'recolor') setRecolorSource(txt, 'pasted');
     else { showTab('clean'); loadCleanText(txt); }
   }
 });
 
+/* ======================================================
+   RECOLOR + OUTLINE
+   ====================================================== */
+const SVGNS = 'http://www.w3.org/2000/svg';
+const COLOR_PROPS = ['fill', 'stroke', 'stop-color', 'flood-color', 'lighting-color', 'color'];
+const SHAPES = 'path,rect,circle,ellipse,polygon,polyline,line,text,use';
+const NON_RENDER = new Set(['defs', 'style', 'title', 'desc', 'metadata', 'clipPath', 'mask', 'symbol', 'linearGradient', 'radialGradient', 'pattern', 'filter', 'script']);
+const R = { base: '', name: 'recolor', colors: [], overrides: {}, out: '' };
+const rcStatus = $('#rcStatus');
+const nctx = document.createElement('canvas').getContext('2d');
+
+function parseColor(v) {
+  const t = (v || '').trim().toLowerCase();
+  if (!t || t === 'none' || t === 'transparent' || t.startsWith('url(') || t === 'currentcolor' || t === 'inherit' || t.startsWith('var(')) return null;
+  nctx.fillStyle = '#010203'; nctx.fillStyle = t;
+  const r = nctx.fillStyle;
+  if (r === '#010203' && t !== '#010203' && t !== 'rgb(1,2,3)') return null;
+  if (r.startsWith('#')) return { hex: r, a: 1 };
+  const m = r.match(/rgba?\(([\d.]+),\s*([\d.]+),\s*([\d.]+)(?:,\s*([\d.]+))?/);
+  return m ? { hex: hex(+m[1], +m[2], +m[3]), a: m[4] == null ? 1 : +m[4] } : null;
+}
+const fmtColor = (h, a) => a >= 1 ? h : `rgba(${parseInt(h.slice(1, 3), 16)},${parseInt(h.slice(3, 5), 16)},${parseInt(h.slice(5, 7), 16)},${a})`;
+
+// OKLab
+const toLin = c => (c /= 255) <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+const toSrgb = c => 255 * (c <= 0.0031308 ? 12.92 * c : 1.055 * Math.max(0, c) ** (1 / 2.4) - 0.055);
+function hex2ok(h) {
+  const r = toLin(parseInt(h.slice(1, 3), 16)), g = toLin(parseInt(h.slice(3, 5), 16)), b = toLin(parseInt(h.slice(5, 7), 16));
+  const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b), m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b), s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+  return [0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s, 1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s, 0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s];
+}
+function ok2hex([L, a, b]) {
+  const l = (L + 0.3963377774 * a + 0.2158037573 * b) ** 3, m = (L - 0.1055613458 * a - 0.0638541728 * b) ** 3, s = (L - 0.0894841775 * a - 1.2914855480 * b) ** 3;
+  return hex(toSrgb(4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s), toSrgb(-1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s), toSrgb(-0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s));
+}
+function adjust(h, st) {
+  if (!st.hue && st.sat === 100 && !st.light && !st.invert) return h;
+  let [L, a, b] = hex2ok(h);
+  let C = Math.hypot(a, b), H = Math.atan2(b, a);
+  H += st.hue * Math.PI / 180; C *= st.sat / 100;
+  if (st.invert) L = 1 - L;
+  L = Math.max(0, Math.min(1, L + st.light / 100));
+  // pull chroma in until in gamut
+  for (let i = 0; i < 12; i++) {
+    const t = [L, C * Math.cos(H), C * Math.sin(H)];
+    const l = (t[0] + 0.3963377774 * t[1] + 0.2158037573 * t[2]) ** 3, m = (t[0] - 0.1055613458 * t[1] - 0.0638541728 * t[2]) ** 3, s = (t[0] - 0.0894841775 * t[1] - 1.2914855480 * t[2]) ** 3;
+    const rgb = [4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s, -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s, -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s];
+    if (rgb.every(v => v >= -0.001 && v <= 1.001)) break;
+    C *= 0.85;
+  }
+  return ok2hex([L, C * Math.cos(H), C * Math.sin(H)]);
+}
+
+const styleGet = (el, p) => { const m = (el.getAttribute('style') || '').match(new RegExp(`(?:^|;)\\s*${p}\\s*:\\s*([^;]+)`, 'i')); return m ? m[1].trim() : null; };
+function styleStrip(el, props) {
+  const st = el.getAttribute('style'); if (!st) return;
+  const out = st.split(';').filter(d => { const k = d.split(':')[0].trim().toLowerCase(); return d.trim() && !props.includes(k); }).join(';');
+  out ? el.setAttribute('style', out) : el.removeAttribute('style');
+}
+// map every colour in a document through fn(hex)->hex
+function mapColors(doc, fn) {
+  const rep = v => { const c = parseColor(v); return c ? fmtColor(fn(c.hex), c.a) : v; };
+  doc.querySelectorAll('*').forEach(el => {
+    for (const p of COLOR_PROPS) if (el.hasAttribute(p)) el.setAttribute(p, rep(el.getAttribute(p)));
+    const st = el.getAttribute('style');
+    if (st) el.setAttribute('style', st.replace(/(^|;)(\s*)(fill|stroke|stop-color|flood-color|lighting-color|color)(\s*:\s*)([^;]+)/gi, (m, a, b, p, c, v) => a + b + p + c + rep(v)));
+  });
+  doc.querySelectorAll('style').forEach(s => {
+    s.textContent = s.textContent.replace(/(fill|stroke|stop-color|flood-color|lighting-color|color)(\s*:\s*)([^;}"]+)/gi, (m, p, c, v) => p + c + rep(v));
+  });
+}
+function parseSvg(src) {
+  const doc = new DOMParser().parseFromString(src, 'image/svg+xml');
+  if (doc.querySelector('parsererror') || doc.documentElement.localName !== 'svg') throw new Error('Not valid SVG markup');
+  return doc;
+}
+function hasFill(el) {
+  for (let e = el; e && e.nodeType === 1; e = e.parentNode) if (e.hasAttribute('fill') || styleGet(e, 'fill')) return true;
+  return false;
+}
+
+function setRecolorSource(src, name = 'recolor') {
+  try {
+    const doc = parseSvg(src), root = doc.documentElement;
+    // make the default black fill explicit so it can be recoloured
+    if (!doc.querySelector('style') && [...doc.querySelectorAll(SHAPES)].some(e => !hasFill(e))) root.setAttribute('fill', '#000000');
+    if (!root.getAttribute('viewBox')) { const w = parseFloat(root.getAttribute('width')), h = parseFloat(root.getAttribute('height')); if (w && h) root.setAttribute('viewBox', `0 0 ${w} ${h}`); }
+    R.base = new XMLSerializer().serializeToString(doc); R.name = name;
+    const counts = new Map();
+    mapColors(parseSvg(R.base), h => { counts.set(h, (counts.get(h) || 0) + 1); return h; });
+    R.colors = [...counts].map(([h, n]) => ({ hex: h, uses: n, L: hex2ok(h)[0] })).sort((a, b) => b.uses - a.uses);
+    R.overrides = {};
+    const before = $('#rcBefore'); before.innerHTML = '';
+    const im = new Image(); im.alt = 'Original SVG'; im.src = svgDataUrl(R.base); before.appendChild(im);
+    renderSwatches(); renderRecolor(); renderVariants();
+  } catch (e) { setStatus(rcStatus, e.message || 'Could not read SVG'); }
+}
+
+function readRc() {
+  return {
+    hue: +$('#rcHue').value, sat: +$('#rcSat').value, light: +$('#rcLight').value, invert: $('#rcInvert').checked,
+    mono: $('#rcMono').checked, monoColor: $('#rcMonoColor').value, overrides: R.overrides,
+    olMode: $('#olMode').value, olWidth: +$('#olWidth').value / 10, olKeep: $('#olKeep').checked, olColor: $('#olColor').value,
+  };
+}
+function writeRc(st) {
+  $('#rcHue').value = st.hue; $('#rcSat').value = st.sat; $('#rcLight').value = st.light; $('#rcInvert').checked = st.invert;
+  $('#rcMono').checked = st.mono; $('#rcMonoColor').value = st.monoColor;
+  $('#olMode').value = st.olMode; $('#olWidth').value = Math.round(st.olWidth * 10); $('#olKeep').checked = st.olKeep; $('#olColor').value = st.olColor;
+  R.overrides = { ...st.overrides };
+  $$('#tab-recolor input[type=range]').forEach(r => r.dispatchEvent(new Event('input')));
+}
+const finalColor = (h, st) => st.mono ? st.monoColor : (st.overrides[h] || adjust(h, st));
+
+function buildSvg(st) {
+  const doc = parseSvg(R.base), root = doc.documentElement;
+  mapColors(doc, h => finalColor(h, st));
+  if (st.olMode !== 'none') {
+    const vb = (root.getAttribute('viewBox') || '0 0 100 100').trim().split(/[\s,]+/).map(Number);
+    const w = Math.max(vb[2], vb[3]) * st.olWidth / 100;
+    if (st.olMode === 'only') {
+      doc.querySelectorAll(SHAPES).forEach(el => {
+        let f = null;
+        for (let e = el; e && e.nodeType === 1; e = e.parentNode) { f = styleGet(e, 'fill') || e.getAttribute('fill'); if (f) break; }
+        if (!f) f = '#000000';
+        if (f === 'none') return;
+        styleStrip(el, ['fill', 'stroke', 'stroke-width']);
+        el.setAttribute('fill', 'none');
+        el.setAttribute('stroke', st.olKeep ? f : st.olColor);
+        el.setAttribute('stroke-width', +w.toFixed(3));
+        el.setAttribute('stroke-linejoin', 'round'); el.setAttribute('stroke-linecap', 'round');
+      });
+      // Vectorkit output stacks colour layers (each covers the ones above it). For line art, hide each
+      // lower layer's stroke wherever a higher layer sits, so only real colour boundaries are drawn.
+      if (root.getAttribute('data-vk-stacked') === '1') {
+        const paths = [...root.children].filter(e => e.localName === 'path');
+        let defs = root.querySelector('defs');
+        if (!defs) { defs = doc.createElementNS(SVGNS, 'defs'); root.insertBefore(defs, root.firstChild); }
+        paths.forEach((p, i) => {
+          if (i === paths.length - 1) return;
+          const m = doc.createElementNS(SVGNS, 'mask'); m.setAttribute('id', `vk-m${i}`); m.setAttribute('maskUnits', 'userSpaceOnUse');
+          m.setAttribute('x', vb[0] - w); m.setAttribute('y', vb[1] - w); m.setAttribute('width', vb[2] + 2 * w); m.setAttribute('height', vb[3] + 2 * w);
+          const bg = doc.createElementNS(SVGNS, 'rect');
+          ['x', 'y', 'width', 'height'].forEach(a => bg.setAttribute(a, m.getAttribute(a))); bg.setAttribute('fill', '#fff'); m.appendChild(bg);
+          for (const q of paths.slice(i + 1)) { const c = doc.createElementNS(SVGNS, 'path'); c.setAttribute('d', q.getAttribute('d')); if (q.getAttribute('transform')) c.setAttribute('transform', q.getAttribute('transform')); c.setAttribute('fill', '#000'); m.appendChild(c); }
+          defs.appendChild(m); p.setAttribute('mask', `url(#vk-m${i})`);
+        });
+      }
+    } else {
+      const g = doc.createElementNS(SVGNS, 'g');
+      g.setAttribute('fill', st.olColor); g.setAttribute('stroke', st.olColor);
+      g.setAttribute('stroke-width', +(2 * w).toFixed(3)); g.setAttribute('stroke-linejoin', 'round'); g.setAttribute('stroke-linecap', 'round');
+      let firstRender = null;
+      for (const ch of [...root.children]) {
+        if (NON_RENDER.has(ch.localName)) continue;
+        firstRender ??= ch;
+        const c = ch.cloneNode(true);
+        for (const e of [c, ...c.querySelectorAll('*')]) {
+          ['id', 'fill', 'stroke', 'stroke-width', 'fill-opacity', 'stroke-opacity', 'opacity', 'filter'].forEach(a => e.removeAttribute(a));
+          styleStrip(e, ['fill', 'stroke', 'stroke-width', 'fill-opacity', 'stroke-opacity', 'opacity', 'filter']);
+        }
+        g.appendChild(c);
+      }
+      if (firstRender) root.insertBefore(g, firstRender);
+    }
+    const pad = st.olMode === 'add' ? w : w / 2, r = v => +v.toFixed(3);
+    const nvb = [vb[0] - pad, vb[1] - pad, vb[2] + 2 * pad, vb[3] + 2 * pad];
+    root.setAttribute('viewBox', nvb.map(r).join(' '));
+    const W = parseFloat(root.getAttribute('width')), H = parseFloat(root.getAttribute('height'));
+    if (W && H) { root.setAttribute('width', r(W * nvb[2] / vb[2])); root.setAttribute('height', r(H * nvb[3] / vb[3])); }
+  }
+  return new XMLSerializer().serializeToString(doc);
+}
+
+function renderSwatches() {
+  const el = $('#rcColors'); el.innerHTML = '';
+  if (!R.colors.length) { el.innerHTML = '<div class="row hint">No editable colours found</div>'; return; }
+  const st = readRc();
+  for (const c of R.colors) {
+    const sw = document.createElement('div'); sw.className = 'swatch' + (R.overrides[c.hex] ? ' edited' : '');
+    const fin = finalColor(c.hex, st);
+    sw.innerHTML = `<span style="width:14px;height:14px;border-radius:3px;border:1px solid rgba(0,0,0,.15);background:${c.hex}" title="Original ${c.hex}"></span><span class="arrow">→</span><input type="color" value="${fin}" aria-label="New colour for ${c.hex}"><span class="hx">${fin}</span><span class="uses">${c.uses}×</span>`;
+    const inp = sw.querySelector('input');
+    inp.dataset.orig = c.hex;
+    inp.addEventListener('input', () => { R.overrides[c.hex] = inp.value; sw.querySelector('.hx').textContent = inp.value; sw.classList.add('edited'); if ($('#rcMono').checked) { $('#rcMono').checked = false; } renderRecolor(); });
+    el.appendChild(sw);
+  }
+}
+function refreshSwatchValues() {
+  const st = readRc();
+  $$('#rcColors input[type=color]').forEach(inp => { const f = finalColor(inp.dataset.orig, st); inp.value = f; inp.nextElementSibling.textContent = f; });
+}
+function renderRecolor() {
+  if (!R.base) return;
+  const st = readRc();
+  $$('#tab-recolor .ol').forEach(e => e.hidden = st.olMode === 'none');
+  $('#olKeepWrap').hidden = st.olMode !== 'only';
+  $('#olColor').closest('.row').hidden = st.olMode === 'none' || (st.olMode === 'only' && st.olKeep);
+  $('#rcMonoRow').hidden = !st.mono;
+  try {
+    R.out = buildSvg(st);
+    const after = $('#rcAfter'); after.innerHTML = '';
+    const im = new Image(); im.alt = 'Recoloured SVG'; im.src = svgDataUrl(R.out); after.appendChild(im);
+    $('#rcStats').textContent = `${R.colors.length} colour${R.colors.length === 1 ? '' : 's'} · ${fmtBytes(byteLen(R.out))}`;
+    setStatus(rcStatus, 'Ready', 'ok');
+    ['rcDl', 'rcCopy', 'rcPng', 'rcToIcons'].forEach(id => $('#' + id).disabled = false);
+  } catch (e) { console.error(e); setStatus(rcStatus, 'Could not render: ' + e.message); }
+}
+const RC_DEFAULT = { hue: 0, sat: 100, light: 0, invert: false, mono: false, monoColor: '#16161a', overrides: {}, olMode: 'none', olWidth: 1, olKeep: true, olColor: '#ffffff' };
+const VARIANTS = [
+  { label: 'Original', bg: 'checker', st: {} },
+  { label: 'Black', bg: 'light', st: { mono: true, monoColor: '#000000' } },
+  { label: 'White', bg: 'dark', st: { mono: true, monoColor: '#ffffff' } },
+  { label: 'Grayscale', bg: 'light', st: { sat: 0 } },
+  { label: 'Dark mode', bg: 'dark', st: { invert: true } },
+  { label: 'Line art', bg: 'light', st: { olMode: 'only', olWidth: 0.8 } },
+  { label: 'Sticker', bg: 'dark', st: { olMode: 'add', olWidth: 2.5, olColor: '#ffffff' } },
+];
+function renderVariants() {
+  const el = $('#rcVariants'); el.innerHTML = '';
+  for (const v of VARIANTS) {
+    const st = { ...RC_DEFAULT, ...v.st };
+    const b = document.createElement('button'); b.className = 'variant'; b.type = 'button';
+    b.innerHTML = `<div class="box bg-${v.bg}"><img alt="${v.label} variant" src="${svgDataUrl(buildSvg(st))}"></div><span>${v.label}</span>`;
+    b.onclick = () => { writeRc(st); renderSwatches(); renderRecolor(); };
+    el.appendChild(b);
+  }
+}
+
+wireDrop($('#rcDrop'), $('#rcFile'), async f => setRecolorSource(await f.text(), f.name.replace(/\.svg$/i, '')));
+let rcDeb;
+['rcHue', 'rcSat', 'rcLight', 'rcInvert', 'rcMono', 'rcMonoColor', 'olMode', 'olWidth', 'olKeep', 'olColor'].forEach(id => {
+  const el = $('#' + id);
+  el.addEventListener(el.type === 'checkbox' || el.tagName === 'SELECT' ? 'change' : 'input', () => {
+    clearTimeout(rcDeb); rcDeb = setTimeout(() => { refreshSwatchValues(); renderRecolor(); }, 60);
+  });
+});
+$('#rcLight').addEventListener('input', () => { const o = $('output[for=rcLight]'); o.textContent = (+$('#rcLight').value > 0 ? '+' : '') + $('#rcLight').value; });
+$('#rcMap').onclick = () => {
+  const pal = ($('#rcPalette').value.match(/#?(?:[0-9a-f]{6}|[0-9a-f]{3})\b/gi) || []).map(t => parseColor(t.startsWith('#') ? t : '#' + t)).filter(Boolean).map(c => c.hex);
+  if (!pal.length) return toast('Enter one or more hex colours, e.g. #0b2155 #0a66e8');
+  if (!R.colors.length) return toast('Load an SVG first');
+  const src = [...R.colors].sort((a, b) => a.L - b.L), dst = pal.map(h => ({ h, L: hex2ok(h)[0] })).sort((a, b) => a.L - b.L);
+  src.forEach((c, i) => { R.overrides[c.hex] = dst[src.length === 1 ? 0 : Math.round(i * (dst.length - 1) / (src.length - 1))].h; });
+  $('#rcMono').checked = false;
+  renderSwatches(); renderRecolor(); toast(`Mapped ${src.length} colour${src.length === 1 ? '' : 's'} to your palette`);
+};
+$('#rcReset').onclick = () => { writeRc(RC_DEFAULT); renderSwatches(); renderRecolor(); };
+$$('[data-rbg]').forEach(b => b.onclick = () => {
+  $$('[data-rbg]').forEach(x => x.setAttribute('aria-pressed', x === b));
+  ['#rcBefore', '#rcAfter'].forEach(s => $(s).className = 'canvas-wrap bg-' + b.dataset.rbg);
+});
+$('#rcDl').onclick = () => download(R.out, `${R.name}-recolored.svg`);
+$('#rcCopy').onclick = () => copyText(R.out);
+$('#rcPng').onclick = async () => { const c = await svgToCanvas(R.out, +$('#rcPngSize').value); download(await canvasBlob(c), `${R.name}-recolored-${c.width}.png`, 'image/png'); };
+$('#rcToIcons').onclick = () => { showTab('icons'); setIconSource({ svg: R.out, name: R.name }); };
+
 // expose for testing
-window.__vk = { V, I, loadVecFile, setIconSource, loadCleanText };
+window.__vk = { V, I, R, loadVecFile, setIconSource, loadCleanText, setRecolorSource };

@@ -21,6 +21,7 @@
   <nav class="tabs" role="tablist">
     <button role="tab" aria-selected="true" data-tab="vec">Vectorize</button>
     <button role="tab" aria-selected="false" data-tab="clean">Clean SVG</button>
+    <button role="tab" aria-selected="false" data-tab="recolor">Recolor</button>
     <button role="tab" aria-selected="false" data-tab="icons">Icon set</button>
   </nav>
   <button class="icon-btn" id="themeBtn" aria-label="Toggle dark mode" title="Toggle theme">
@@ -123,6 +124,7 @@
         <select id="pngSize" aria-label="PNG width"><option>512</option><option>1024</option><option selected>2048</option><option>4096</option></select>
       </div>
       <button class="btn ghost" id="toIcons" disabled>Make icon set →</button>
+      <button class="btn ghost" id="toRecolor" disabled>Recolor →</button>
       <button class="btn ghost" id="toClean" disabled>Open in cleaner →</button>
     </div>
   </section>
@@ -167,7 +169,80 @@
     <div class="actions">
       <button class="btn primary" id="cDl" disabled>Download clean SVG</button>
       <button class="btn" id="cCopy" disabled>Copy</button>
+      <button class="btn ghost" id="cToRecolor" disabled>Recolor →</button>
       <button class="btn ghost" id="cToIcons" disabled>Make icon set →</button>
+    </div>
+  </section>
+</main>
+
+<!-- ============ RECOLOR ============ -->
+<main class="panel" id="tab-recolor" hidden>
+  <aside class="controls">
+    <label class="drop" id="rcDrop">
+      <input type="file" id="rcFile" accept=".svg,image/svg+xml" hidden>
+      <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 16V4m0 0-4 4m4-4 4 4M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/></svg>
+      <span><b>Drop an SVG</b>, paste, or click</span>
+      <small>or send one from the other tabs</small>
+    </label>
+    <fieldset>
+      <legend>Colours in file</legend>
+      <div class="palette col" id="rcColors"><div class="row hint">No SVG loaded</div></div>
+    </fieldset>
+    <fieldset>
+      <legend>Adjust all</legend>
+      <div class="row"><label for="rcHue">Hue shift</label><input type="range" id="rcHue" min="-180" max="180" value="0"><output for="rcHue">0°</output></div>
+      <div class="row"><label for="rcSat">Saturation</label><input type="range" id="rcSat" min="0" max="200" value="100"><output for="rcSat">100%</output></div>
+      <div class="row"><label for="rcLight">Lightness</label><input type="range" id="rcLight" min="-50" max="50" value="0"><output for="rcLight">0</output></div>
+      <label class="check"><input type="checkbox" id="rcInvert"> Invert lightness (dark-mode version)</label>
+      <label class="check"><input type="checkbox" id="rcMono"> Single colour</label>
+      <div class="row" id="rcMonoRow"><label for="rcMonoColor">Colour</label><input type="color" id="rcMonoColor" value="#16161a"></div>
+    </fieldset>
+    <fieldset>
+      <legend>Brand palette</legend>
+      <div class="row"><input type="text" id="rcPalette" placeholder="#0b2155 #0a66e8 #ffffff" aria-label="Palette hex codes" style="grid-column:1 / 4"></div>
+      <button class="btn small" id="rcMap">Map colours by lightness</button>
+    </fieldset>
+    <fieldset>
+      <legend>Outline</legend>
+      <div class="row"><label for="olMode">Style</label>
+        <select id="olMode"><option value="none">None</option><option value="only">Outline only (line art)</option><option value="add">Add outline (sticker)</option></select></div>
+      <div class="row ol"><label for="olWidth">Width</label><input type="range" id="olWidth" min="1" max="60" value="10"><output for="olWidth">1.0%</output></div>
+      <label class="check ol" id="olKeepWrap"><input type="checkbox" id="olKeep" checked> Use each shape's colour</label>
+      <div class="row ol"><label for="olColor">Outline colour</label><input type="color" id="olColor" value="#ffffff"></div>
+    </fieldset>
+    <button class="btn ghost" id="rcReset">Reset everything</button>
+  </aside>
+  <section class="work">
+    <div class="toolbar">
+      <div class="seg" role="group" aria-label="Preview background">
+        <button data-rbg="checker" aria-pressed="true">Grid</button>
+        <button data-rbg="light" aria-pressed="false">Light</button>
+        <button data-rbg="dark" aria-pressed="false">Dark</button>
+      </div>
+      <span class="status" id="rcStatus">Add an SVG to recolor</span>
+    </div>
+    <div class="stage">
+      <figure class="pane">
+        <figcaption>Original</figcaption>
+        <div class="canvas-wrap bg-checker" id="rcBefore"><div class="empty">No SVG yet</div></div>
+      </figure>
+      <figure class="pane">
+        <figcaption>Result <span class="mono" id="rcStats"></span></figcaption>
+        <div class="canvas-wrap bg-checker" id="rcAfter"><div class="empty">Result appears here</div></div>
+      </figure>
+    </div>
+    <div>
+      <div class="pane"><figcaption>Quick variants — click to apply</figcaption></div>
+      <div class="variants" id="rcVariants"></div>
+    </div>
+    <div class="actions">
+      <button class="btn primary" id="rcDl" disabled>Download SVG</button>
+      <button class="btn" id="rcCopy" disabled>Copy SVG code</button>
+      <div class="split-btn">
+        <button class="btn" id="rcPng" disabled>Download PNG</button>
+        <select id="rcPngSize" aria-label="PNG width"><option>512</option><option>1024</option><option selected>2048</option></select>
+      </div>
+      <button class="btn ghost" id="rcToIcons" disabled>Make icon set →</button>
     </div>
   </section>
 </main>
